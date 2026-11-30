@@ -5,3 +5,4 @@ window.ROADLOG_CONFIG = {
   SUPABASE_URL: "https://oudlqxrxnvtonjdiygty.supabase.co",
   SUPABASE_ANON_KEY: "sb_publishable_WO6ucedQQ2iSsxeWUUgbhg_eBv1Mnjr"
 };
+
