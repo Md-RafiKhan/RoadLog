@@ -25,7 +25,7 @@ var S={
   draft:{sTime:nowTime(),sKm:'',sArea:'',eTime:nowTime(),eKm:'',eArea:''},
   endId:null, err:{}, confirmDel:null,
   backend:'pending', loaded:false, slow:false, col:null, dl:null, busy:false,
-  su:{name:'',email:''}, user:null, authReady:false, authView:'signup', recovery:false, cfgOk:true, cfgMsg:'', offlineUser:false, outbox:[], syncErr:'', syncing:false, synced:false, installEvt:null, signedIn:true, lockMode:null, note:'', saving:false
+  su:{name:'',email:''}, user:null, authReady:false, authView:'signup', recovery:false, cfgOk:true, cfgMsg:'', offlineUser:false, outbox:[], syncErr:'', syncing:false, synced:false, installEvt:null, diag:null, signedIn:true, lockMode:null, note:'', saving:false
 };
 
 /* ---------- Offline-first data: local cache + outbox, synced with Supabase ---------- */
@@ -93,7 +93,8 @@ function isNet(e){
 function explain(e){
   var m=String((e&&e.message)||'Unknown error');
   if(/relation .* does not exist|schema cache|could not find the table/i.test(m))return m+' The database tables are missing. Run schema.sql in the Supabase SQL Editor.';
-  if(/row-level security|permission denied|violates row/i.test(m))return m+' The security rules are missing or wrong. Run schema.sql again.';
+  if(/permission denied for (table|schema)/i.test(m))return m+'. Supabase has not given the app permission to use this table. Run the GRANT lines at the bottom of schema.sql in the Supabase SQL Editor.';
+  if(/row-level security|violates row/i.test(m))return m+' The security rules are missing or wrong. Run schema.sql again.';
   if(/jwt|expired|not authenticated|invalid token/i.test(m))return m+' Log out and log in again.';
   if(/invalid api key|apikey/i.test(m))return m+' Check the anon key in config.js.';
   return m;
@@ -336,6 +337,26 @@ function viewProfile(){
 
 function pwField(id,label,hint,ac){return '<div class="field"><label for="'+id+'">'+label+'</label><input class="inp" type="password" id="'+id+'" autocomplete="'+ac+'">'+(hint?'<div class="hint">'+hint+'</div>':'')+'</div>'}
 function txtField(id,label,type,ac,key,ph){return '<div class="field"><label for="'+id+'">'+label+'</label><input class="inp" type="'+type+'" id="'+id+'" autocomplete="'+ac+'" data-su="'+key+'" value="'+esc(S.su[key]||'')+'"'+(ph?' placeholder="'+ph+'"':'')+'></div>'}
+async function installCheck(){
+  var out=[],add=function(l,g,d){out.push({l:l,g:g,d:d||''})},ua=navigator.userAgent;
+  add('Page is secure (https)',location.protocol==='https:'||location.hostname==='localhost','The address must start with https://');
+  var inapp=/FBAN|FBAV|Instagram|WhatsApp|Line\/|Messenger|Snapchat|TikTok|; wv\)/i.test(ua);
+  add('Opened in a normal browser',!inapp,'This looks like an app browser (for example opened from WhatsApp or Facebook). Open the link in Chrome on Android or Safari on iPhone.');
+  try{
+    var ml=document.querySelector('link[rel=manifest]'),mr=await fetch(ml.href,{cache:'no-store'}),mj=await mr.json();
+    add('manifest.json loads',!!(mr.ok&&mj&&mj.name),'');
+  }catch(e){add('manifest.json loads',false,'Open your-site/manifest.json in the browser. It must show text starting with {, not the app. Upload manifest.json again.')}
+  var icons=['icons/icon-192.png','icons/icon-512.png'];
+  for(var i=0;i<icons.length;i++){
+    try{var r=await fetch(icons[i],{cache:'no-store'});add(icons[i]+' loads',r.ok&&/image\/png/.test(r.headers.get('content-type')||''),'Open your-site/'+icons[i]+' in the browser. It must show the icon. Upload the icons folder again.')}
+    catch(e){add(icons[i]+' loads',false,'Upload the icons folder again.')}
+  }
+  var reg=null;try{reg=navigator.serviceWorker&&await navigator.serviceWorker.getRegistration()}catch(e){}
+  add('Offline file (sw.js) is active',!!(reg&&reg.active),'Reload the page once with internet. If it stays red, open your-site/sw.js: it must show JavaScript, not the app.');
+  var ios=/iphone|ipad|ipod/i.test(ua);
+  add(ios?'iPhone: use Safari, Share, Add to Home Screen':'Browser offers the install prompt',ios?true:!!S.installEvt,ios?'':'Chrome shows the prompt only after the checks above pass. Wait a few seconds, reload, or use the browser menu: Install app.');
+  S.diag=out;render();
+}
 function installCard(){
   var standalone=(window.matchMedia&&matchMedia('(display-mode: standalone)').matches)||navigator.standalone;
   if(standalone)return '';
@@ -343,7 +364,10 @@ function installCard(){
   var body=S.installEvt?'<button class="btn" data-act="install">Install RoadLog</button>':
     ios?'<p class="muted" style="margin:0">In Safari, tap the Share button, then <b>Add to Home Screen</b>.</p>':
     '<p class="muted" style="margin:0">Open your browser menu and choose <b>Install app</b> or <b>Add to Home screen</b>.</p>';
-  return '<div class="card form"><div><div class="eyebrow">Phone app</div><h3 style="margin:8px 0 6px">Install RoadLog</h3><p class="muted" style="margin:0">Add RoadLog to your home screen. It opens like an app and works without internet.</p></div>'+body+'</div>';
+  var dg='';
+  if(S.diag)dg='<ul class="trips">'+S.diag.map(function(x){return '<li class="trip"><div class="r1"><span class="route">'+esc(x.l)+'</span><span class="chip'+(x.g?'':' run')+'">'+(x.g?'OK':'Fix')+'</span></div>'+(x.g||!x.d?'':'<div class="times">'+esc(x.d)+'</div>')+'</li>'}).join('')+'</ul>';
+  return '<div class="card form"><div><div class="eyebrow">Phone app</div><h3 style="margin:8px 0 6px">Install RoadLog</h3><p class="muted" style="margin:0">Add RoadLog to your home screen. It opens like an app and works without internet.</p></div>'+body+
+    '<div><button class="link" data-act="diag">Check why install is not available</button></div>'+dg+'</div>';
 }
 function accountCards(){
   var h='<div class="card"><div class="eyebrow">Your RoadLog account</div><h3 style="margin:8px 0 6px;overflow-wrap:anywhere">'+esc((S.user&&S.user.email)||'')+'</h3><p class="muted" style="margin:0">Your journeys and profile are stored securely and only you can see them.</p></div>';
@@ -627,6 +651,7 @@ app.addEventListener('click',function(e){
   else if(a==='rmphoto'){S.pd.photo='';render()}
   else if(a==='lockmode'){S.lockMode=b.dataset.m||null;S.err={};render()}
   else if(a==='locknow')logout();
+  else if(a==='diag')installCheck();
   else if(a==='install'&&S.installEvt){S.installEvt.prompt();S.installEvt=null}
   else if(a==='auth'){S.authView=b.dataset.v;S.err={};S.note='';render()}
 });

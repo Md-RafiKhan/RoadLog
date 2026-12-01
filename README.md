@@ -54,7 +54,9 @@ Open the app once with internet so it can save its files, then it also opens wit
 
 ## Troubleshooting
 - Banner says the tables are missing: run `schema.sql` again in the Supabase SQL Editor.
-- Banner mentions security rules or permission: run `schema.sql` again (it recreates the policies).
+- Banner says `permission denied for table trips`: run the GRANT lines at the bottom of `schema.sql` (or the whole file again).
+- Banner mentions security rules: run `schema.sql` again (it recreates the policies).
+- No install option on the phone: Profile > **Check why install is not available** lists exactly what is missing.
 - Banner mentions an invalid API key: check the URL and anon key in `config.js`.
 - App does not update on a phone: open it once with internet and close it, or raise `VERSION` in `sw.js` (for example `roadlog-v3`) and push.
 - No install button: it needs https (Cloudflare gives you this) and the icons folder must be deployed.
