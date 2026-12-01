@@ -25,55 +25,163 @@ var S={
   draft:{sTime:nowTime(),sKm:'',sArea:'',eTime:nowTime(),eKm:'',eArea:''},
   endId:null, err:{}, confirmDel:null,
   backend:'pending', loaded:false, slow:false, col:null, dl:null, busy:false,
-  su:{name:'',email:''}, user:null, authReady:false, authView:'signup', recovery:false, cfgOk:true, signedIn:true, lockMode:null, note:'', saving:false
+  su:{name:'',email:''}, user:null, authReady:false, authView:'signup', recovery:false, cfgOk:true, cfgMsg:'', offlineUser:false, outbox:[], syncErr:'', syncing:false, synced:false, installEvt:null, signedIn:true, lockMode:null, note:'', saving:false
 };
 
-/* ---------- Supabase: session, loading data ---------- */
+/* ---------- Offline-first data: local cache + outbox, synced with Supabase ---------- */
 var sb=null;
 var BLANK={name:'',phone:'',vehicle:'',plate:'',photo:''};
-function fromRow(r){return {id:r.id,date:r.trip_date,sTime:String(r.start_time||'').slice(0,5),sKm:Number(r.start_km),sArea:r.start_area,
-  eDate:r.end_date||null,eTime:r.end_time?String(r.end_time).slice(0,5):null,eKm:r.end_km==null?null:Number(r.end_km),eArea:r.end_area||null,
-  km:r.km==null?null:Number(r.km),ex:!!r.is_example}}
+var LASTUSER='roadlog.lastUser';
+function cacheKey(){return 'roadlog.cache.'+(S.user?S.user.id:'none')}
+function uuid(){
+  if(window.crypto&&crypto.randomUUID)return crypto.randomUUID();
+  var b=crypto.getRandomValues(new Uint8Array(16));b[6]=(b[6]&15)|64;b[8]=(b[8]&63)|128;
+  var h=Array.prototype.map.call(b,function(x){return ('0'+x.toString(16)).slice(-2)}).join('');
+  return h.slice(0,8)+'-'+h.slice(8,12)+'-'+h.slice(12,16)+'-'+h.slice(16,20)+'-'+h.slice(20);
+}
+function fromRow(r){
+  var sKm=Number(r.start_km),eKm=r.end_km==null?null:Number(r.end_km);
+  return {id:r.id,date:r.trip_date,sTime:String(r.start_time||'').slice(0,5),sKm:sKm,sArea:r.start_area,
+    eDate:r.end_date||null,eTime:r.end_time?String(r.end_time).slice(0,5):null,eKm:eKm,eArea:r.end_area||null,
+    km:r.km!=null?Number(r.km):(eKm!=null?round1(eKm-sKm):null),ex:!!r.is_example};
+}
+function toRow(t){
+  return {id:t.id,trip_date:t.date,start_time:t.sTime,start_km:t.sKm,start_area:t.sArea,
+    end_date:t.eDate||null,end_time:t.eTime||null,end_km:t.eKm,end_area:t.eArea||null,is_example:!!t.ex};
+}
 function addLocal(t){var k=t.date.slice(0,7);(S.months[k]=S.months[k]||[]).push(t)}
-function rebuild(rows){S.months={};rows.forEach(function(r){addLocal(fromRow(r))})}
+function removeLocal(id){Object.keys(S.months).forEach(function(k){S.months[k]=S.months[k].filter(function(t){return t.id!==id})})}
 function fromProfile(p){return {name:p.full_name||'',phone:p.phone||'',vehicle:p.vehicle||'',plate:p.plate||'',photo:p.avatar||''}}
-async function loadData(){
-  S.loaded=false;
-  var rows=[],from=0,step=1000;
-  for(;;){
-    var r=await sb.from('trips').select('*').order('trip_date').order('start_time').range(from,from+step-1);
-    if(r.error)throw r.error;
-    rows=rows.concat(r.data);if(r.data.length<step)break;from+=step;
-  }
-  rebuild(rows);
-  var p=await sb.from('profiles').select('*').eq('id',S.user.id).maybeSingle();
-  if(p.error)throw p.error;
-  var meta=S.user.user_metadata||{};
-  S.profile=p.data?fromProfile(p.data):Object.assign({},BLANK,{name:meta.full_name||''});
-  S.loaded=true;
+
+/* cache */
+function saveCache(){
+  if(!S.user)return;
+  try{localStorage.setItem(cacheKey(),JSON.stringify({v:1,trips:allTrips(),profile:S.profile,outbox:S.outbox}))}catch(e){
+    if(!saveCache.warned){saveCache.warned=true;toast('This phone is out of storage space. Free some space so RoadLog can keep saving.')}}
+}
+function loadCache(){
+  S.months={};S.profile=Object.assign({},BLANK);S.outbox=[];
+  try{
+    var c=JSON.parse(localStorage.getItem(cacheKey())||'null');
+    if(c){(c.trips||[]).forEach(addLocal);S.profile=Object.assign({},BLANK,c.profile||{});S.outbox=c.outbox||[]}
+  }catch(e){}
+}
+function rememberUser(){
+  try{localStorage.setItem(LASTUSER,JSON.stringify({id:S.user.id,email:S.user.email,name:(S.user.user_metadata&&S.user.user_metadata.full_name)||''}))}catch(e){}
+}
+function readLastUser(){try{return JSON.parse(localStorage.getItem(LASTUSER)||'null')}catch(e){return null}}
+
+/* outbox: changes waiting to be sent to Supabase */
+function enqueue(op){
+  var o=S.outbox;
+  if(op.t==='trip')o=o.filter(function(x){return !(x.t==='trip'&&x.row.id===op.row.id)});
+  else if(op.t==='del')o=o.filter(function(x){return !((x.t==='trip'&&x.row.id===op.id)||(x.t==='del'&&x.id===op.id))});
+  else if(op.t==='profile')o=o.filter(function(x){return x.t!=='profile'});
+  o.push(op);S.outbox=o;saveCache();updateBanner();renderChrome();flush();
+}
+function applyOutbox(){
+  S.outbox.forEach(function(op){
+    if(op.t==='trip'){removeLocal(op.row.id);addLocal(fromRow(op.row))}
+    else if(op.t==='del')removeLocal(op.id);
+    else if(op.t==='profile')S.profile=fromProfile(op.row);
+  });
+}
+function isNet(e){
+  var m=String((e&&e.message)||'');
+  return !navigator.onLine||/failed to fetch|networkerror|network request failed|load failed|fetch failed|timeout/i.test(m);
+}
+function explain(e){
+  var m=String((e&&e.message)||'Unknown error');
+  if(/relation .* does not exist|schema cache|could not find the table/i.test(m))return m+' The database tables are missing. Run schema.sql in the Supabase SQL Editor.';
+  if(/row-level security|permission denied|violates row/i.test(m))return m+' The security rules are missing or wrong. Run schema.sql again.';
+  if(/jwt|expired|not authenticated|invalid token/i.test(m))return m+' Log out and log in again.';
+  if(/invalid api key|apikey/i.test(m))return m+' Check the anon key in config.js.';
+  return m;
+}
+var flushing=false;
+async function flush(){
+  if(flushing||!sb||!S.user||S.offlineUser||!navigator.onLine||!S.outbox.length)return;
+  flushing=true;S.syncing=true;updateBanner();renderChrome();
+  try{
+    while(S.outbox.length){
+      var op=S.outbox[0],r;
+      if(op.t==='trip')r=await sb.from('trips').upsert(Object.assign({user_id:S.user.id},op.row),{onConflict:'id'});
+      else if(op.t==='del')r=await sb.from('trips').delete().eq('id',op.id);
+      else r=await sb.from('profiles').upsert(op.row);
+      if(r.error){S.syncErr=isNet(r.error)?'':explain(r.error);break}
+      S.outbox.shift();S.syncErr='';saveCache();
+    }
+  }catch(e){S.syncErr=isNet(e)?'':explain(e)}
+  flushing=false;S.syncing=false;saveCache();updateBanner();renderChrome();
+}
+var lastDown=0;
+async function syncDown(force){
+  if(!sb||!S.user||S.offlineUser||!navigator.onLine)return;
+  if(!force&&Date.now()-lastDown<15000)return;
+  lastDown=Date.now();
+  await flush();
+  try{
+    var rows=[],from=0,step=1000;
+    for(;;){
+      var r=await sb.from('trips').select('*').order('trip_date').order('start_time').range(from,from+step-1);
+      if(r.error)throw r.error;
+      rows=rows.concat(r.data);if(r.data.length<step)break;from+=step;
+    }
+    var p=await sb.from('profiles').select('*').eq('id',S.user.id).maybeSingle();
+    if(p.error)throw p.error;
+    S.months={};rows.forEach(function(x){addLocal(fromRow(x))});
+    var meta=S.user.user_metadata||{};
+    S.profile=p.data?fromProfile(p.data):Object.assign({},BLANK,{name:meta.full_name||''});
+    applyOutbox();saveCache();
+    if(!S.outbox.length)S.syncErr='';
+  }catch(e){if(!isNet(e))S.syncErr=explain(e)}
+  render();
+}
+function updateBanner(){
+  var el=$('#syncBanner');if(!el)return;
+  var n=S.outbox.length,h='',plural=n===1?'change is':'changes are';
+  if(!S.user||!S.cfgOk){el.innerHTML='';return}
+  if(S.syncErr)h='<div class="banner warn"><span><b>Could not sync.</b> '+esc(S.syncErr)+(n?' Your '+n+' '+plural+' safe on this phone.':'')+'</span><button class="btn sm ghost" data-sync="retry">Try again</button></div>';
+  else if(!navigator.onLine)h='<div class="banner"><span><b>You are offline.</b> Keep adding journeys. '+(n?n+' '+plural+' saved on this phone and will sync automatically.':'They sync automatically when you are back online.')+'</span></div>';
+  else if(n)h='<div class="banner"><span><b>Syncing…</b> '+n+' '+plural+' on the way to your account.</span></div>';
+  el.innerHTML=h;
 }
 async function onSession(session){
   if(!session){
+    if(S.offlineUser&&!navigator.onLine)return;
     var was=!!S.user;
-    S.user=null;S.months={};S.profile=Object.assign({},BLANK);S.loaded=false;S.saving=false;S.recovery=false;
-    S.view='today';S.editing=false;S.lockMode=null;S.mode=null;S.err={};if(was)S.authView='login';S.backend='pending';
+    S.user=null;S.offlineUser=false;S.months={};S.profile=Object.assign({},BLANK);S.outbox=[];S.loaded=false;S.saving=false;S.recovery=false;S.synced=false;
+    S.view='today';S.editing=false;S.lockMode=null;S.mode=null;S.err={};if(was)S.authView='login';S.backend='pending';S.syncErr='';
     S.draft={sTime:nowTime(),sKm:'',sArea:'',eTime:nowTime(),eKm:'',eArea:''};
-    render();return;
+    updateBanner();render();return;
   }
-  if(S.user&&S.user.id===session.user.id){S.user=session.user;if(S.recovery)render();return}
-  S.user=session.user;S.backend='db';S.err={};
-  try{await loadData()}catch(e){S.loaded=true;toast('Could not load your journeys. Check your connection and reload.')}
-  S.saving=false;S.view='today';render();
+  var same=!!S.user&&S.user.id===session.user.id;
+  S.user=session.user;S.offlineUser=false;S.backend='db';rememberUser();
+  if(same&&S.synced){if(S.recovery)render();return}
+  if(!same){S.err={};loadCache();S.loaded=true;S.saving=false;S.view='today';render();updateBanner()}
+  S.synced=true;
+  await syncDown(true);S.saving=false;render();
 }
 function init(){
   try{S.authView=localStorage.getItem('roadlog.seen')?'login':'signup'}catch(e){S.authView='signup'}
   var cfg=window.ROADLOG_CONFIG||{};
-  if(!window.supabase||!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY||/YOUR/.test(cfg.SUPABASE_URL+cfg.SUPABASE_ANON_KEY)){S.cfgOk=false;S.authReady=true;render();return}
+  if(!window.supabase){S.cfgOk=false;S.cfgMsg='files';S.authReady=true;render();return}
+  if(!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY||/YOUR/.test(cfg.SUPABASE_URL+cfg.SUPABASE_ANON_KEY)){S.cfgOk=false;S.authReady=true;render();return}
   sb=window.supabase.createClient(cfg.SUPABASE_URL,cfg.SUPABASE_ANON_KEY);
+  /* open instantly from this phone's saved copy, even with no internet */
+  var lu=readLastUser();
+  if(lu&&lu.id){
+    S.user={id:lu.id,email:lu.email,user_metadata:{full_name:lu.name}};S.offlineUser=true;S.backend='db';
+    loadCache();S.loaded=true;S.authReady=true;
+  }
   sb.auth.onAuthStateChange(function(ev,session){
     if(ev==='PASSWORD_RECOVERY')S.recovery=true;
     setTimeout(function(){S.authReady=true;onSession(session)},0);
   });
+  window.addEventListener('online',function(){updateBanner();renderChrome();flush().then(function(){syncDown(true)})});
+  window.addEventListener('offline',function(){updateBanner();renderChrome()});
+  document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible'){flush().then(function(){syncDown(false)})}});
+  setInterval(function(){if(S.outbox.length)flush()},30000);
 }
 
 /* ---------- data helpers ---------- */
@@ -228,6 +336,15 @@ function viewProfile(){
 
 function pwField(id,label,hint,ac){return '<div class="field"><label for="'+id+'">'+label+'</label><input class="inp" type="password" id="'+id+'" autocomplete="'+ac+'">'+(hint?'<div class="hint">'+hint+'</div>':'')+'</div>'}
 function txtField(id,label,type,ac,key,ph){return '<div class="field"><label for="'+id+'">'+label+'</label><input class="inp" type="'+type+'" id="'+id+'" autocomplete="'+ac+'" data-su="'+key+'" value="'+esc(S.su[key]||'')+'"'+(ph?' placeholder="'+ph+'"':'')+'></div>'}
+function installCard(){
+  var standalone=(window.matchMedia&&matchMedia('(display-mode: standalone)').matches)||navigator.standalone;
+  if(standalone)return '';
+  var ios=/iphone|ipad|ipod/i.test(navigator.userAgent);
+  var body=S.installEvt?'<button class="btn" data-act="install">Install RoadLog</button>':
+    ios?'<p class="muted" style="margin:0">In Safari, tap the Share button, then <b>Add to Home Screen</b>.</p>':
+    '<p class="muted" style="margin:0">Open your browser menu and choose <b>Install app</b> or <b>Add to Home screen</b>.</p>';
+  return '<div class="card form"><div><div class="eyebrow">Phone app</div><h3 style="margin:8px 0 6px">Install RoadLog</h3><p class="muted" style="margin:0">Add RoadLog to your home screen. It opens like an app and works without internet.</p></div>'+body+'</div>';
+}
 function accountCards(){
   var h='<div class="card"><div class="eyebrow">Your RoadLog account</div><h3 style="margin:8px 0 6px;overflow-wrap:anywhere">'+esc((S.user&&S.user.email)||'')+'</h3><p class="muted" style="margin:0">Your journeys and profile are stored securely and only you can see them.</p></div>';
   h+='<div class="card form"><div><div class="eyebrow">Password</div><h3 style="margin:8px 0 6px">Keep your account secure</h3><p class="muted" style="margin:0">You log in with your email and this password.</p></div>';
@@ -237,9 +354,9 @@ function accountCards(){
   }else{
     h+='<div class="actions"><button class="btn ghost" data-act="lockmode" data-m="change">Change password</button><button class="btn" data-act="locknow">Log out</button></div>';
   }
-  return h+'</div>';
+  return h+'</div>'+installCard();
 }
-function viewConfig(){return '<div class="lock"><div class="card form"><h2>Connect Supabase</h2><p class="muted" style="margin:0">Open <b>config.js</b>, paste your Supabase project URL and anon key, then reload this page. The README lists every setup step.</p></div></div>'}
+function viewConfig(){if(S.cfgMsg==='files')return '<div class="lock"><div class="card form"><h2>Needs internet once</h2><p class="muted" style="margin:0">RoadLog could not load its required files. Connect to the internet, then reload the page.</p></div></div>';return '<div class="lock"><div class="card form"><h2>Connect Supabase</h2><p class="muted" style="margin:0">Open <b>config.js</b>, paste your Supabase project URL and anon key, then reload this page. The README lists every setup step.</p></div></div>'}
 function viewAuth(kind){
   var btn=function(t){return '<button class="btn" type="submit"'+(S.saving?' disabled':'')+'>'+(S.saving?'Please wait…':t)+'</button>'};
   var err='<p class="err" role="alert">'+esc(S.err.gate||'')+'</p>';
@@ -324,7 +441,19 @@ async function submitPw(){
   if(r.error){S.err.lock=authMsg(r.error);return render()}
   S.lockMode=null;toast('Password changed.');render();
 }
-async function logout(){await sb.auth.signOut()}
+async function logout(){
+  if(S.outbox.length){
+    await flush();
+    if(S.outbox.length){toast('Some changes have not synced yet. Connect to the internet and wait for them to sync, then log out.');return}
+  }
+  try{localStorage.removeItem(LASTUSER);localStorage.removeItem(cacheKey())}catch(e){}
+  S.offlineUser=false;
+  var r=null;try{r=await sb.auth.signOut()}catch(e){r={error:e}}
+  if(r&&r.error){
+    try{Object.keys(localStorage).forEach(function(k){if(/^sb-.*-auth-token/.test(k))localStorage.removeItem(k)})}catch(e){}
+    onSession(null);
+  }
+}
 
 /* ---------- render ---------- */
 var app=$('#app');
@@ -333,8 +462,9 @@ function renderChrome(){
   $('#tabs').innerHTML=tabs.map(function(t){return '<button role="tab" data-v="'+t[0]+'" aria-selected="'+(S.view===t[0])+'">'+ICON[t[0]]+'<span>'+t[1]+'</span></button>'}).join('');
   $('#avatarBtn').innerHTML=avatar(S.profile,false);
   var s=$('#sync'),tx=$('#syncTxt');s.hidden=!S.user;
-  s.className='sync '+(S.slow?'warn':S.backend==='db'&&S.loaded?'ok':'');
-  tx.textContent=S.slow?'Cannot reach saved data':S.backend==='db'?(S.loaded?'Saved to your account':'Connecting'):S.backend==='local'?'Saved on this device':'Connecting';
+  var pend=S.outbox.length,off=!navigator.onLine;
+  s.className='sync '+(off||S.syncErr?'warn':(!pend&&!S.syncing&&S.loaded?'ok':''));
+  tx.textContent=off?(pend?'Offline · '+pend+' to sync':'Offline'):S.syncErr?'Sync problem':S.syncing?'Syncing…':pend?pend+' to sync':S.loaded?'Saved':'Connecting';
 }
 function render(){
   var ae=document.activeElement,id=ae&&ae.id,ss=null;
@@ -342,28 +472,25 @@ function render(){
   var gate=!S.cfgOk?'config':!S.authReady?'loading':(S.recovery&&S.user)?'recovery':!S.user?S.authView:'';
   $('#tabs').hidden=!!gate;$('#avatarBtn').hidden=!!gate;
   app.innerHTML=gate==='config'?viewConfig():gate==='loading'?'<div class="lock"><div class="empty">Loading…</div></div>':gate?viewAuth(gate):S.view==='today'?viewToday():S.view==='report'?viewReport():viewProfile();
-  renderChrome();
+  renderChrome();updateBanner();
   if(id&&id!=='photoIn'){var el=document.getElementById(id);if(el&&app.contains(el)){el.focus({preventScroll:true});try{if(ss!=null)el.setSelectionRange(ss,ss)}catch(e){}}}
 }
 
 /* ---------- actions ---------- */
 function num(v){var n=parseFloat(v);return isFinite(n)?n:null}
-function dbFail(){return 'Could not save. Check your connection and try again.'}
-async function submitStart(){
+function savedMsg(base){return navigator.onLine?base:base+' Saved on this phone. It will sync when you are online.'}
+function submitStart(){
   var d=S.draft,km=num(d.sKm);S.err.start='';
   if(!d.sTime)S.err.start='Enter the journey start time.';
   else if(km==null||km<0)S.err.start='Enter the start time meter reading.';
   else if(!d.sArea.trim())S.err.start='Enter the start area.';
   if(S.err.start){render();return}
-  if(S.saving)return;S.saving=true;
-  var r=await sb.from('trips').insert({trip_date:S.date,start_time:d.sTime,start_km:round1(km),start_area:d.sArea.trim()}).select().single();
-  S.saving=false;
-  if(r.error){S.err.start=dbFail();return render()}
-  addLocal(fromRow(r.data));
+  var t={id:uuid(),date:S.date,sTime:d.sTime,sKm:round1(km),sArea:d.sArea.trim(),eDate:null,eTime:null,eKm:null,eArea:null,km:null,ex:false};
+  addLocal(t);enqueue({t:'trip',row:toRow(t)});
   d.sKm='';d.sArea='';d.sTime=nowTime();S.mode=null;
-  toast('Journey started. End it when you arrive.');render();
+  toast(savedMsg('Journey started.'));render();
 }
-async function submitEnd(){
+function submitEnd(){
   var t=curEnd(),d=S.draft,km=num(d.eKm);S.err.end='';if(!t)return;
   if(!d.eTime)S.err.end='Enter the journey end time.';
   else if(km==null)S.err.end='Enter the end time meter reading.';
@@ -372,45 +499,33 @@ async function submitEnd(){
   else if(S.date===t.date&&d.eTime<t.sTime)S.err.end='The end time is before the start time ('+fmt12(t.sTime)+').';
   else if(!d.eArea.trim())S.err.end='Enter the end area.';
   if(S.err.end){render();return}
-  if(S.saving)return;S.saving=true;
-  var r=await sb.from('trips').update({end_date:S.date,end_time:d.eTime,end_km:round1(km),end_area:d.eArea.trim()}).eq('id',t.id).select().single();
-  S.saving=false;
-  if(r.error){S.err.end=dbFail();return render()}
-  Object.assign(t,fromRow(r.data));
+  t.eDate=S.date;t.eTime=d.eTime;t.eKm=round1(km);t.eArea=d.eArea.trim();t.km=round1(km-t.sKm);
+  enqueue({t:'trip',row:toRow(t)});
   d.eKm='';d.eArea='';d.eTime=nowTime();S.endId=null;S.mode=null;
-  toast('Journey saved: '+fmtKm(t.km)+' km');render();
+  toast(savedMsg('Journey saved: '+fmtKm(t.km)+' km.'));render();
 }
-async function deleteTrip(id){
-  S.confirmDel=null;
-  var r=await sb.from('trips').delete().eq('id',id);
-  if(r.error){toast(dbFail());return render()}
-  Object.keys(S.months).forEach(function(k){S.months[k]=S.months[k].filter(function(t){return t.id!==id})});
-  S.mode=null;render();
+function deleteTrip(id){
+  S.confirmDel=null;removeLocal(id);enqueue({t:'del',id:id});S.mode=null;render();
 }
-async function addExamples(){
+function addExamples(){
   var spots=[['Mirpur','Motijheel'],['Motijheel','Mirpur'],['Mirpur','Gulshan'],['Gulshan','Mirpur'],['Dhanmondi','Banani'],['Banani','Dhanmondi']];
-  var deltas=[12.6,13.2,11.8,12.9,14.1,13.0],times=[['08:10','09:05'],['18:00','19:10']],r0=18420,rows=[];
+  var deltas=[12.6,13.2,11.8,12.9,14.1,13.0],times=[['08:10','09:05'],['18:00','19:10']],r0=18420;
   for(var i=0;i<6;i++){
     var day=shiftDay(todayStr(),-2+Math.floor(i/2)),tt=times[i%2],e=round1(r0+deltas[i]);
-    rows.push({trip_date:day,start_time:tt[0],start_km:r0,start_area:spots[i][0],end_date:day,end_time:tt[1],end_km:e,end_area:spots[i][1],is_example:true});r0=e;
+    var t={id:uuid(),date:day,sTime:tt[0],sKm:r0,sArea:spots[i][0],eDate:day,eTime:tt[1],eKm:e,eArea:spots[i][1],km:round1(deltas[i]),ex:true};
+    addLocal(t);enqueue({t:'trip',row:toRow(t)});r0=e;
   }
-  var r=await sb.from('trips').insert(rows).select();
-  if(r.error){toast(dbFail());return}
-  r.data.forEach(function(x){addLocal(fromRow(x))});S.mode=null;render();toast('Added 6 example journeys.');
+  S.mode=null;render();toast('Added 6 example journeys.');
 }
-async function removeExamples(){
-  var r=await sb.from('trips').delete().eq('is_example',true);
-  if(r.error){toast(dbFail());return}
-  Object.keys(S.months).forEach(function(k){S.months[k]=S.months[k].filter(function(t){return !t.ex})});
+function removeExamples(){
+  allTrips().filter(function(t){return t.ex}).forEach(function(t){removeLocal(t.id);enqueue({t:'del',id:t.id})});
   S.mode=null;render();toast('Example journeys removed.');
 }
-async function saveProfile(){
+function saveProfile(){
   var d=S.pd,p={name:d.name.trim(),phone:d.phone.trim(),vehicle:d.vehicle.trim(),plate:d.plate.trim(),photo:d.photo||''};
-  if(S.saving)return;S.saving=true;
-  var r=await sb.from('profiles').upsert({id:S.user.id,full_name:p.name,phone:p.phone,vehicle:p.vehicle,plate:p.plate,avatar:p.photo||null,updated_at:new Date().toISOString()});
-  S.saving=false;
-  if(r.error){S.err.profile='Could not save your profile. Check your connection and try again.';return render()}
-  S.profile=p;S.editing=false;S.err.profile='';toast('Profile saved.');render();
+  S.profile=p;S.editing=false;S.err.profile='';
+  enqueue({t:'profile',row:{id:S.user.id,full_name:p.name,phone:p.phone,vehicle:p.vehicle,plate:p.plate,avatar:p.photo||null,updated_at:new Date().toISOString()}});
+  toast(savedMsg('Profile saved.'));render();
 }
 function photoFromFile(file){
   if(!file)return;
@@ -512,6 +627,7 @@ app.addEventListener('click',function(e){
   else if(a==='rmphoto'){S.pd.photo='';render()}
   else if(a==='lockmode'){S.lockMode=b.dataset.m||null;S.err={};render()}
   else if(a==='locknow')logout();
+  else if(a==='install'&&S.installEvt){S.installEvt.prompt();S.installEvt=null}
   else if(a==='auth'){S.authView=b.dataset.v;S.err={};S.note='';render()}
 });
 app.addEventListener('input',function(e){
@@ -541,5 +657,12 @@ app.addEventListener('submit',function(e){
   }
 });
 
+window.addEventListener('beforeinstallprompt',function(e){e.preventDefault();S.installEvt=e;if(S.view==='profile'&&!S.editing)render()});
+window.addEventListener('appinstalled',function(){S.installEvt=null;toast('RoadLog is installed.');render()});
+document.addEventListener('click',function(e){
+  var b=e.target.closest('[data-sync]');if(!b)return;
+  S.syncErr='';updateBanner();flush().then(function(){syncDown(true)});
+});
+if('serviceWorker' in navigator){window.addEventListener('load',function(){navigator.serviceWorker.register('sw.js').catch(function(){})})}
 render();init();
 })();

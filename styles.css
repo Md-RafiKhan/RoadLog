@@ -185,3 +185,9 @@ tfoot td{font-weight:600;background:var(--surface-2)}
 @media (prefers-reduced-motion:reduce){#toast{transition:none}}
 
 [hidden]{display:none!important}
+
+.banner.warn{border:1px solid var(--end)}
+#syncBanner:empty{display:none}
+.shell{padding-top:calc(16px + env(safe-area-inset-top,0px))}
+@media (min-width:760px){.shell{padding-top:calc(20px + env(safe-area-inset-top,0px))}}
+body{overscroll-behavior-y:none}

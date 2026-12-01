@@ -1,39 +1,60 @@
-# RoadLog (Supabase + Cloudflare)
+# RoadLog (Supabase + Cloudflare Pages, installable phone app)
 
-Daily car journey log with real accounts: email and password sign-up with email confirmation, log in, password reset, private data per user, profile photo, and a monthly PDF report.
+Daily car journey log. Real accounts (email + password), private data per user, profile photo, monthly PDF report.
+Works online and offline: journeys are saved on the phone first, then synced to Supabase automatically.
 
 ## Files
-- `index.html`  page structure and script tags
-- `styles.css`  all styling (colors and fonts are variables in `:root`)
-- `app.js`      all logic: Supabase auth and data, screens, PDF report
-- `config.js`   your Supabase URL and anon key (the only file you must edit to deploy)
-- `schema.sql`  database tables, security rules and sign-up trigger
-- `_headers`    basic security headers for Cloudflare Pages
+- `index.html`     page structure, icons and install tags
+- `styles.css`     all styling
+- `app.js`         all logic: accounts, offline storage, sync, screens, PDF
+- `config.js`      YOUR Supabase URL and anon key (edit this)
+- `schema.sql`     database tables and security rules (run once in Supabase)
+- `manifest.json`  makes the app installable on a phone
+- `sw.js`          service worker: lets the app open with no internet
+- `icons/`         PNG and SVG app icons (192, 512, maskable, Apple touch, favicon)
+- `favicon.svg`    browser tab icon
+- `_headers`       Cloudflare Pages headers (keeps sw.js and manifest.json fresh)
 
-## 1. Set up Supabase
+## 1. Supabase setup
 1. Create a project at https://supabase.com.
-2. Open **SQL Editor**, paste all of `schema.sql`, and run it.
-3. Open **Project Settings > API** and copy the **Project URL** and the **anon public** key into `config.js`.
-   Never use the `service_role` key here.
-4. Open **Authentication > Providers > Email**: keep "Confirm email" on, and set the minimum password length to 8.
-5. Open **Authentication > URL Configuration**: set **Site URL** to your Cloudflare address (for example `https://roadlog.pages.dev`), and add the same address under **Redirect URLs**. Add `http://localhost:8000` too if you test locally. Confirmation and reset links come back to these addresses.
-6. For real users, set up your own email sender under **Project Settings > Authentication > SMTP Settings**. Supabase's built-in sender only allows a few emails per hour and is meant for testing.
+2. SQL Editor > New query > paste all of `schema.sql` > Run. (Check Table Editor: you should see `profiles` and `trips`.)
+3. Project Settings > API: copy **Project URL** and **anon public** key into `config.js`. Never use the `service_role` key.
+4. Authentication > Providers > Email: keep "Confirm email" on, minimum password length 8.
+5. Authentication > URL Configuration: set **Site URL** to your Cloudflare address (for example `https://roadlog.pages.dev`) and add it under **Redirect URLs**.
+6. For real users, add your own SMTP sender (Project Settings > Authentication > SMTP). The built-in sender allows only a few emails per hour.
 
-## 2. Deploy on Cloudflare Pages
-Option A, no Git: Cloudflare dashboard > Workers & Pages > Create > Pages > **Upload assets**, then upload this folder.
-Option B, Git: push this folder to a GitHub repository, connect it in Pages, leave the build command empty and set the output directory to `/`.
-Then update the Site URL in Supabase if your address changed.
+## 2. GitHub
+In the project folder (rename `master` to `main` first if needed):
 
-## 3. Run locally
-    python3 -m http.server 8000
-then open http://localhost:8000.
+    git init
+    git add .
+    git commit -m "RoadLog"
+    git branch -M main
+    git remote add origin https://github.com/YOUR-NAME/RoadLog.git
+    git push -u origin main
 
-## How it works
-- Sign-up: name, email and password. Supabase emails a confirmation link; after confirming, the user logs in.
-- Every table has row level security, so a user can only read and write rows that belong to them, even though the anon key is public.
-- `km` is computed in the database from the two meter readings, and the database rejects an end reading lower than the start.
-- The PDF is made in the browser with jsPDF and downloads directly.
+Make sure the `icons` folder, `sw.js`, `manifest.json` and `favicon.svg` are included in the commit.
 
-## Good to know
-- Email text, redirect addresses and the confirmation setting are managed in the Supabase dashboard, not in this code.
-- To delete a user's data, delete the user under Authentication > Users; their rows are removed automatically.
+## 3. Cloudflare Pages
+Workers & Pages > Create > Pages > connect the GitHub repository. Framework preset: None. Build command: leave empty. Output directory: `/` (or leave empty).
+After every `git push`, Cloudflare redeploys. Phones pick up the new version the next time the app opens with internet.
+
+## 4. Install on a phone
+- Android (Chrome): open your Cloudflare address, then Profile > **Install RoadLog**, or menu > Install app.
+- iPhone (Safari): Share button > **Add to Home Screen**.
+Open the app once with internet so it can save its files, then it also opens with no internet.
+
+## How offline works
+- Every journey and profile change is saved on the phone immediately, then queued and sent to Supabase when there is a connection. Nothing is lost if the signal drops.
+- The top bar shows `Saved`, `Offline`, `Syncing…` or `N to sync`.
+- You can open the app and add journeys with no internet after you have logged in once on that phone.
+- Creating an account, the first log in, password reset and changing the password need internet.
+- If a sync fails for a non-network reason (for example the tables are missing), a banner shows the real error text and a **Try again** button. The changes stay safe on the phone.
+- Logging out is blocked while changes are still waiting to sync, so nothing is lost.
+
+## Troubleshooting
+- Banner says the tables are missing: run `schema.sql` again in the Supabase SQL Editor.
+- Banner mentions security rules or permission: run `schema.sql` again (it recreates the policies).
+- Banner mentions an invalid API key: check the URL and anon key in `config.js`.
+- App does not update on a phone: open it once with internet and close it, or raise `VERSION` in `sw.js` (for example `roadlog-v3`) and push.
+- No install button: it needs https (Cloudflare gives you this) and the icons folder must be deployed.
