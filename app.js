@@ -346,10 +346,10 @@ async function installCheck(){
     var ml=document.querySelector('link[rel=manifest]'),mr=await fetch(ml.href,{cache:'no-store'}),mj=await mr.json();
     add('manifest.json loads',!!(mr.ok&&mj&&mj.name),'');
   }catch(e){add('manifest.json loads',false,'Open your-site/manifest.json in the browser. It must show text starting with {, not the app. Upload manifest.json again.')}
-  var icons=['icons/icon-192.png','icons/icon-512.png'];
+  var icons=['icon-192.png','icon-512.png'];
   for(var i=0;i<icons.length;i++){
-    try{var r=await fetch(icons[i],{cache:'no-store'});add(icons[i]+' loads',r.ok&&/image\/png/.test(r.headers.get('content-type')||''),'Open your-site/'+icons[i]+' in the browser. It must show the icon. Upload the icons folder again.')}
-    catch(e){add(icons[i]+' loads',false,'Upload the icons folder again.')}
+    try{var r=await fetch(icons[i],{cache:'no-store'});add(icons[i]+' loads',r.ok&&/image\/png/.test(r.headers.get('content-type')||''),'Open your-site/'+icons[i]+' in the browser. It must show the icon. Upload that icon file again (it sits next to index.html).')}
+    catch(e){add(icons[i]+' loads',false,'Upload that icon file again (it sits next to index.html).')}
   }
   var reg=null;try{reg=navigator.serviceWorker&&await navigator.serviceWorker.getRegistration()}catch(e){}
   add('Offline file (sw.js) is active',!!(reg&&reg.active),'Reload the page once with internet. If it stays red, open your-site/sw.js: it must show JavaScript, not the app.');

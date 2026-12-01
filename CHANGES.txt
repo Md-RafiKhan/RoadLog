@@ -1,0 +1,13 @@
+Changes in this version (v4)
+
+Icons moved: the icons/ folder is gone. All icon files now sit in the SAME folder as index.html.
+  icon-192.png, icon-512.png, icon-maskable-512.png, apple-touch-icon.png, favicon-32.png, icon.svg, icon-maskable.svg
+
+UPDATED files
+  manifest.json, index.html, sw.js, app.js, README.md, CHANGES.txt
+  (they now point to the icon files in the main folder; sw.js version raised to roadlog-v4)
+
+UNCHANGED
+  schema.sql, styles.css, _headers, favicon.svg, config.js
+
+You can delete the old icons/ folder from GitHub.

@@ -11,7 +11,7 @@ Works online and offline: journeys are saved on the phone first, then synced to 
 - `schema.sql`     database tables and security rules (run once in Supabase)
 - `manifest.json`  makes the app installable on a phone
 - `sw.js`          service worker: lets the app open with no internet
-- `icons/`         PNG and SVG app icons (192, 512, maskable, Apple touch, favicon)
+- `icon-192.png`, `icon-512.png`, `icon-maskable-512.png`, `apple-touch-icon.png`, `favicon-32.png`, `icon.svg`, `icon-maskable.svg`: app icons (all sit next to index.html, no subfolder)
 - `favicon.svg`    browser tab icon
 - `_headers`       Cloudflare Pages headers (keeps sw.js and manifest.json fresh)
 
@@ -33,7 +33,7 @@ In the project folder (rename `master` to `main` first if needed):
     git remote add origin https://github.com/YOUR-NAME/RoadLog.git
     git push -u origin main
 
-Make sure the `icons` folder, `sw.js`, `manifest.json` and `favicon.svg` are included in the commit.
+Make sure every file in this folder (all the icon files, `sw.js`, `manifest.json`, `favicon.svg`) is in the commit. If you upload on the GitHub website, upload ALL files from inside the folder.
 
 ## 3. Cloudflare Pages
 Workers & Pages > Create > Pages > connect the GitHub repository. Framework preset: None. Build command: leave empty. Output directory: `/` (or leave empty).
@@ -59,4 +59,4 @@ Open the app once with internet so it can save its files, then it also opens wit
 - No install option on the phone: Profile > **Check why install is not available** lists exactly what is missing.
 - Banner mentions an invalid API key: check the URL and anon key in `config.js`.
 - App does not update on a phone: open it once with internet and close it, or raise `VERSION` in `sw.js` (for example `roadlog-v3`) and push.
-- No install button: it needs https (Cloudflare gives you this) and the icons folder must be deployed.
+- No install button: it needs https (Cloudflare gives you this) and the icon files must be deployed. Test: open `your-site/icon-192.png`, it must show the icon.

@@ -1,8 +1,8 @@
 /* RoadLog service worker: lets the app open and work without internet.
    Change VERSION whenever you want every phone to drop its old cached files. */
-var VERSION = 'roadlog-v3';
+var VERSION = 'roadlog-v4';
 var SHELL = ['./', 'index.html', 'styles.css', 'app.js', 'config.js', 'manifest.json',
-  'favicon.svg', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png'];
+  'favicon.svg', 'icon.svg', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'];
 var CDN = [
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js',
   'https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js',
